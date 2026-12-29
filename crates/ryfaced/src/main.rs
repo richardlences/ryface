@@ -92,10 +92,21 @@ fn main() -> ExitCode {
     );
     // Load the models now so the first verification does not pay for it.
     let warm = st.clone();
-    std::thread::spawn(move || {
-        if let Err(e) = warm.engine() {
-            eprintln!("ryfaced: models: {e}");
+    std::thread::spawn(move || match warm.engine() {
+        Ok(engine) => {
+            let mode = warm.attention_mode();
+            if mode != ryface_core::attention::AttentionMode::Off
+                && let Err(e) = engine.iris()
+            {
+                eprintln!("ryfaced: iris model: {e}");
+            }
+            if mode == ryface_core::attention::AttentionMode::Gaze
+                && let Err(e) = engine.gaze()
+            {
+                eprintln!("ryfaced: gaze model: {e}");
+            }
         }
+        Err(e) => eprintln!("ryfaced: models: {e}"),
     });
     loop {
         std::thread::sleep(Duration::from_secs(1));

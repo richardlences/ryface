@@ -86,7 +86,7 @@ impl Face1 {
                         service,
                     ));
                 }
-                ServicePolicy::UnlockOnly if !system::has_session(call.target.uid).await => {
+                ServicePolicy::UnlockOnly if !system::has_session(conn, call.target.uid).await => {
                     return reply(VerifyReply::unavailable(
                         Unavailable::DisabledForService,
                         format!("{service}: unlock-only and no session open"),
@@ -217,25 +217,29 @@ impl Face1 {
         let call = authorize(conn, &hdr, &user).await?;
         self.require_manage(conn, &hdr, &call, "org.ryface.enroll-self")
             .await?;
-        let mut t = self
-            .st
-            .store
-            .load(call.target.uid)
-            .map_err(|e| E::Failed(e.to_string()))?;
-        let before = t.sets.len();
-        if id.is_empty() {
-            t.sets.clear();
-        } else {
-            t.sets.retain(|s| s.id != id);
-        }
-        let removed = (before - t.sets.len()) as u32;
-        if !id.is_empty() && removed == 0 {
-            return Err(E::InvalidArgs(format!("no face model {id}")));
-        }
-        self.st
-            .store
-            .save(&t)
-            .map_err(|e| E::Failed(e.to_string()))?;
+        let removed = {
+            let _store_guard = self.st.store_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut t = self
+                .st
+                .store
+                .load(call.target.uid)
+                .map_err(|e| E::Failed(e.to_string()))?;
+            let before = t.sets.len();
+            if id.is_empty() {
+                t.sets.clear();
+            } else {
+                t.sets.retain(|s| s.id != id);
+            }
+            let removed = (before - t.sets.len()) as u32;
+            if !id.is_empty() && removed == 0 {
+                return Err(E::InvalidArgs(format!("no face model {id}")));
+            }
+            self.st
+                .store
+                .save(&t)
+                .map_err(|e| E::Failed(e.to_string()))?;
+            removed
+        };
         eprintln!(
             "remove user={} id={:?} removed={removed}",
             call.target.name, id

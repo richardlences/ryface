@@ -4,7 +4,6 @@ use ryface_camera::Camera;
 use ryface_core::config::Config;
 use ryface_core::liveness::Thresholds;
 use ryface_core::quality::Limits;
-use ryface_core::session::frame_image;
 use ryface_core::store::{self, Store, TemplateSet};
 use ryface_core::{Engine, Tracker, Verifier, VerifyParams};
 use ryface_proto::{Decision, Unavailable};
@@ -55,6 +54,8 @@ pub struct State {
     cfg: Mutex<CachedConfig>,
     sources: ryface_core::config::Sources,
     pub store: Store,
+    /// Serialises load-modify-save updates to the encrypted template store.
+    pub store_lock: Mutex<()>,
     engine: Mutex<Option<Arc<Engine>>>,
     camera: Mutex<()>,
     /// Asks a running `Test` stream to give the camera back.
@@ -111,6 +112,7 @@ impl State {
             cfg: Mutex::new((Arc::new(cfg), stamp, Instant::now())),
             sources,
             store,
+            store_lock: Mutex::new(()),
             engine: Mutex::new(None),
             camera: Mutex::new(()),
             preempt: AtomicBool::new(false),
@@ -391,16 +393,25 @@ impl State {
         if entries.is_empty() {
             return VerifyReply::unavailable(Unavailable::NotEnrolled, "no face enrolled");
         }
-        let engine = match self.engine() {
+        let Some(_cam_guard) = self.take_camera(Duration::from_secs(2)) else {
+            return VerifyReply::unavailable(Unavailable::NoCamera, "camera busy");
+        };
+        // Overlap V4L2 open/emitter init with model loading on cold daemon starts.
+        let (engine_res, cam_res) = std::thread::scope(|s| {
+            let eng = s.spawn(|| self.engine());
+            let cam = self.open_camera();
+            let eng = eng
+                .join()
+                .unwrap_or_else(|_| Err("model loader panicked".into()));
+            (eng, cam)
+        });
+        let engine = match engine_res {
             Ok(e) => e,
             Err(e) => {
                 return VerifyReply::unavailable(Unavailable::NoCamera, format!("models: {e}"));
             }
         };
-        let Some(_cam_guard) = self.take_camera(Duration::from_secs(2)) else {
-            return VerifyReply::unavailable(Unavailable::NoCamera, "camera busy");
-        };
-        let mut cam = match self.open_camera() {
+        let mut cam = match cam_res {
             Ok(c) => c,
             Err(r) => return r,
         };
@@ -668,9 +679,12 @@ impl State {
             embeddings,
             attention,
         };
-        let mut t = self.store.load(uid).map_err(|e| e.to_string())?;
-        t.sets.push(set.clone());
-        self.store.save(&t).map_err(|e| e.to_string())?;
+        {
+            let _store_guard = self.store_lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut t = self.store.load(uid).map_err(|e| e.to_string())?;
+            t.sets.push(set.clone());
+            self.store.save(&t).map_err(|e| e.to_string())?;
+        }
         if skipped > 0 {
             eprintln!("enroll: {skipped} side pose(s) skipped");
         }
@@ -773,10 +787,13 @@ impl State {
                 }
             };
             let o = tracker.observe_entries(&engine, &frame, &entries);
-            let img = frame_image(&frame);
+            let (channels, pixels): (u8, &[u8]) = match &frame.rgb {
+                Some(rgb) => (3, rgb),
+                None => (1, &frame.luma),
+            };
             let header = serde_json::json!({"v":1,"kind":"frame","observation":o,
-                "image":{"width":img.width,"height":img.height,"channels":img.channels,"bytes":img.data.len()}});
-            if !send(&mut out, header, Some(&img.data)) {
+                "image":{"width":frame.width,"height":frame.height,"channels":channels,"bytes":pixels.len()}});
+            if !send(&mut out, header, Some(pixels)) {
                 return;
             }
             self.touch();

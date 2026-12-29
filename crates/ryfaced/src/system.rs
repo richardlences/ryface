@@ -12,24 +12,13 @@ pub async fn caller_uid(conn: &zbus::Connection, sender: &str) -> zbus::fdo::Res
     proxy.get_connection_unix_user(name).await
 }
 
-/// polkit `CheckAuthorization` for a bus-name subject, with user interaction allowed.
-/// polkit and logind always live on the system bus, even when the daemon itself serves the
-/// session bus for development.
-async fn system_bus() -> Option<zbus::Connection> {
-    zbus::Connection::system().await.ok()
-}
-
 pub async fn polkit_check(conn: &zbus::Connection, sender: &str, action: &str) -> bool {
-    // A session-bus caller (development mode) is checked as a unix-process subject.
+    // A session-bus caller (development mode) skips polkit, which only runs on the system bus.
     let session_mode =
         conn.unique_name().is_some() && std::env::var_os("RYFACED_SESSION_BUS").is_some();
     if session_mode {
         return true;
     }
-    let Some(conn) = system_bus().await else {
-        return false;
-    };
-    let conn = &conn;
     let mut subject_details: HashMap<&str, Value<'_>> = HashMap::new();
     subject_details.insert("name", Value::from(sender));
     let subject = ("system-bus-name", subject_details);
@@ -70,11 +59,19 @@ pub async fn polkit_check(conn: &zbus::Connection, sender: &str, action: &str) -
 
 /// True if `uid` has an active or online session (logind/elogind). Without either
 /// service the answer is "no", so `unlock-only` services fail closed.
-pub async fn has_session(uid: u32) -> bool {
-    let Some(conn) = system_bus().await else {
-        return false;
+pub async fn has_session(conn: &zbus::Connection, uid: u32) -> bool {
+    // logind always lives on the system bus; reuse `conn` unless serving the dev session bus.
+    let owned_sys;
+    let bus = if std::env::var_os("RYFACED_SESSION_BUS").is_some() {
+        let Ok(c) = zbus::Connection::system().await else {
+            return false;
+        };
+        owned_sys = c;
+        &owned_sys
+    } else {
+        conn
     };
-    let reply = conn
+    let reply = bus
         .call_method(
             Some("org.freedesktop.login1"),
             "/org/freedesktop/login1",
