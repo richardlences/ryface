@@ -9,7 +9,8 @@
 //! almost uniform. Screens emit no IR at all, so a phone or monitor shows no face on the
 //! IR node in the first place.
 
-use ryface_vision::{Face, Image, align_face};
+use ryface_vision::align::{ALIGNED_SIZE, TEMPLATE, estimate_similarity, warp_luma};
+use ryface_vision::{Face, Image};
 
 /// Liveness measurements from one lit/unlit pair.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -74,14 +75,6 @@ const CHEEK_R: (usize, usize, usize, usize) = (14, 56, 30, 86);
 const CHEEK_L: (usize, usize, usize, usize) = (82, 56, 98, 86);
 const FACE: (usize, usize, usize, usize) = (20, 30, 92, 100);
 
-fn luma_crop(img: &Image, face: &Face) -> Vec<f32> {
-    let c = align_face(img, &face.landmarks);
-    c.data
-        .chunks_exact(3)
-        .map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0)
-        .collect()
-}
-
 fn mean(map: &[f32], r: (usize, usize, usize, usize)) -> f32 {
     let (mut s, mut n) = (0f32, 0f32);
     for y in r.1..r.3 {
@@ -96,8 +89,9 @@ fn mean(map: &[f32], r: (usize, usize, usize, usize)) -> f32 {
 /// Measures one lit/unlit pair. `face` was detected on the lit frame; the unlit frame is
 /// the adjacent one (≈33 ms apart), cropped with the same landmarks.
 pub fn sample(lit: &Image, unlit: &Image, face: &Face) -> Sample {
-    let l = luma_crop(lit, face);
-    let u = luma_crop(unlit, face);
+    let m = estimate_similarity(&face.landmarks, &TEMPLATE);
+    let l = warp_luma(lit, &m, ALIGNED_SIZE, ALIGNED_SIZE);
+    let u = warp_luma(unlit, &m, ALIGNED_SIZE, ALIGNED_SIZE);
     // +4 keeps the ratio stable where the unlit frame is nearly black (dark room).
     let r: Vec<f32> = l
         .iter()
