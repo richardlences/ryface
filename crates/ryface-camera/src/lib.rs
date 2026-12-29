@@ -11,7 +11,7 @@ pub mod media;
 pub mod stream;
 mod sys;
 
-pub use device::{ActiveFormat, Capabilities, Device, FormatInfo, PixelFormat, SizeInfo};
+pub use device::{ActiveFormat, Capabilities, Device, FormatInfo, PixelFormat, RoiRect, SizeInfo};
 pub use discover::{CameraInfo, NodeKind, Selector, list};
 pub use emitter::XuControl;
 pub use frame::Frame;
@@ -94,6 +94,10 @@ pub struct Camera {
     rotate: u8,
     /// Second frame of a consecutive pair, handed out by the next call.
     pending: Option<(Frame, Illumination)>,
+    /// Default UVC 1.5 exposure ROI bounds when supported by the camera.
+    roi_bounds: Option<RoiRect>,
+    /// Last face exposure ROI sent to the camera (restored to `roi_bounds` on drop).
+    last_roi: Option<RoiRect>,
 }
 
 impl Camera {
@@ -133,6 +137,7 @@ impl Camera {
             // the liveness check then reports a dark emitter.
             let _ = emitter::apply(&dev, &controls);
         }
+        let roi_bounds = dev.default_exposure_roi();
         let stream = Stream::start(dev, active)?;
         Ok(Self {
             info,
@@ -140,6 +145,8 @@ impl Camera {
             lit: LitSelector::new(),
             rotate: opts.rotate,
             pending: None,
+            roi_bounds,
+            last_roi: None,
         })
     }
 
@@ -178,5 +185,153 @@ impl Camera {
                 Ok((newest, ill))
             }
         }
+    }
+
+    /// Targets the camera's hardware auto-exposure at the detected face `bbox` (`[x, y, w, h]`
+    /// in rotated frame coordinates), when the camera exposes UVC 1.5 ROI controls.
+    /// Silently no-ops on cameras without ROI support, and throttles small movements to
+    /// avoid jittering the ISP exposure loop.
+    pub fn set_face_exposure_roi(&mut self, bbox: [f32; 4], frame_w: u32, frame_h: u32) {
+        let Some(bounds) = self.roi_bounds else {
+            return;
+        };
+        let Some(rect) = map_face_roi(bbox, frame_w, frame_h, self.rotate, bounds) else {
+            return;
+        };
+        const DEADBAND: i32 = 16;
+        if let Some(prev) = self.last_roi {
+            let dl = (rect.left - prev.left).abs();
+            let dt = (rect.top - prev.top).abs();
+            let dr = ((rect.left + rect.width as i32) - (prev.left + prev.width as i32)).abs();
+            let db = ((rect.top + rect.height as i32) - (prev.top + prev.height as i32)).abs();
+            if dl <= DEADBAND && dt <= DEADBAND && dr <= DEADBAND && db <= DEADBAND {
+                return;
+            }
+        }
+        if self.stream.device().set_exposure_roi(rect).is_ok() {
+            self.last_roi = Some(rect);
+        }
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        if self.last_roi.is_some()
+            && let Some(def) = self.roi_bounds
+        {
+            let _ = self.stream.device().set_exposure_roi(def);
+        }
+    }
+}
+
+/// Maps a face `[x, y, w, h]` in rotated frame coordinates back to raw sensor orientation
+/// and scales/clamps it into the camera's UVC ROI coordinate bounds.
+fn map_face_roi(
+    bbox: [f32; 4],
+    frame_w: u32,
+    frame_h: u32,
+    rotate: u8,
+    bounds: RoiRect,
+) -> Option<RoiRect> {
+    if frame_w == 0 || frame_h == 0 || bounds.width == 0 || bounds.height == 0 {
+        return None;
+    }
+    let [x, y, w, h] = bbox;
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return None;
+    }
+    let (fw, fh) = (frame_w as f32, frame_h as f32);
+    let (rx, ry, rw, rh, raw_w, raw_h) = match rotate % 4 {
+        0 => (x, y, w, h, fw, fh),
+        1 => (y, fw - (x + w), h, w, fh, fw),
+        2 => (fw - (x + w), fh - (y + h), w, h, fw, fh),
+        _ => (fh - (y + h), x, h, w, fh, fw),
+    };
+    let sx = bounds.width as f32 / raw_w;
+    let sy = bounds.height as f32 / raw_h;
+    let x0 = (bounds.left as f32 + rx * sx).round() as i32;
+    let y0 = (bounds.top as f32 + ry * sy).round() as i32;
+    let x1 = (bounds.left as f32 + (rx + rw) * sx).round() as i32;
+    let y1 = (bounds.top as f32 + (ry + rh) * sy).round() as i32;
+    let max_x = bounds.left + bounds.width as i32;
+    let max_y = bounds.top + bounds.height as i32;
+    let left = x0.clamp(bounds.left, max_x - 1);
+    let top = y0.clamp(bounds.top, max_y - 1);
+    let right = x1.clamp(left + 1, max_x);
+    let bottom = y1.clamp(top + 1, max_y);
+    Some(RoiRect {
+        left,
+        top,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_face_roi_handles_scale_clamp_and_rotation() {
+        let bounds = RoiRect {
+            left: 0,
+            top: 0,
+            width: 640,
+            height: 360,
+        };
+        assert_eq!(
+            map_face_roi([100.0, 50.0, 120.0, 140.0], 640, 360, 0, bounds),
+            Some(RoiRect {
+                left: 100,
+                top: 50,
+                width: 120,
+                height: 140,
+            })
+        );
+        // Out-of-bounds box clamps cleanly inside sensor bounds.
+        assert_eq!(
+            map_face_roi([-20.0, 300.0, 100.0, 100.0], 640, 360, 0, bounds),
+            Some(RoiRect {
+                left: 0,
+                top: 300,
+                width: 80,
+                height: 60,
+            })
+        );
+        // 90° CW rotated frame (360×640) maps back to raw 640×360 sensor coordinates.
+        assert_eq!(
+            map_face_roi([200.0, 100.0, 100.0, 120.0], 360, 640, 1, bounds),
+            Some(RoiRect {
+                left: 100,
+                top: 60,
+                width: 120,
+                height: 100,
+            })
+        );
+        // 180° rotated frame.
+        assert_eq!(
+            map_face_roi([100.0, 50.0, 120.0, 140.0], 640, 360, 2, bounds),
+            Some(RoiRect {
+                left: 420,
+                top: 170,
+                width: 120,
+                height: 140,
+            })
+        );
+        // 270° CW rotated frame (360×640).
+        assert_eq!(
+            map_face_roi([50.0, 420.0, 100.0, 120.0], 360, 640, 3, bounds),
+            Some(RoiRect {
+                left: 100,
+                top: 50,
+                width: 120,
+                height: 100,
+            })
+        );
+        assert_eq!(
+            map_face_roi([f32::NAN, 0.0, 10.0, 10.0], 640, 360, 0, bounds),
+            None
+        );
     }
 }

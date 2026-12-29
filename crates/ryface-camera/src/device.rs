@@ -116,6 +116,15 @@ pub struct ActiveFormat {
     pub size_image: u32,
 }
 
+/// Region-of-interest rectangle in the camera's UVC ROI coordinate space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoiRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// An open V4L2 device node.
 #[derive(Debug)]
 pub struct Device {
@@ -326,5 +335,73 @@ impl Device {
         };
         self.ioctl(VIDIOC_G_CTRL, &mut ctrl).ok()?;
         Some(ctrl.value != 0)
+    }
+
+    /// Reads the default UVC 1.5 region-of-interest rectangle, which gives the coordinate
+    /// bounds of the camera's ROI auto-exposure control. `None` when unsupported.
+    pub fn default_exposure_roi(&self) -> Option<RoiRect> {
+        let mut rect = v4l2_rect {
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+        };
+        let mut ctrl = v4l2_ext_control {
+            id: V4L2_CID_UVC_REGION_OF_INTEREST_RECT,
+            size: std::mem::size_of::<v4l2_rect>() as u32,
+            reserved2: [0],
+            value: v4l2_ext_control_value { p_rect: &mut rect },
+        };
+        let mut ctrls = v4l2_ext_controls {
+            which: V4L2_CTRL_WHICH_DEF_VAL,
+            count: 1,
+            error_idx: 0,
+            request_fd: 0,
+            reserved: [0],
+            controls: &mut ctrl,
+        };
+        self.ioctl(VIDIOC_G_EXT_CTRLS, &mut ctrls).ok()?;
+        (rect.width > 0 && rect.height > 0).then_some(RoiRect {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+        })
+    }
+
+    /// Points the camera's UVC 1.5 auto-exposure ROI at `rect` (atomically setting the
+    /// rectangle and enabling the auto-exposure bit).
+    pub fn set_exposure_roi(&self, rect: RoiRect) -> Result<()> {
+        let mut r = v4l2_rect {
+            left: rect.left,
+            top: rect.top,
+            width: rect.width,
+            height: rect.height,
+        };
+        let mut arr = [
+            v4l2_ext_control {
+                id: V4L2_CID_UVC_REGION_OF_INTEREST_RECT,
+                size: std::mem::size_of::<v4l2_rect>() as u32,
+                reserved2: [0],
+                value: v4l2_ext_control_value { p_rect: &mut r },
+            },
+            v4l2_ext_control {
+                id: V4L2_CID_UVC_REGION_OF_INTEREST_AUTO,
+                size: 0,
+                reserved2: [0],
+                value: v4l2_ext_control_value {
+                    value: V4L2_UVC_REGION_OF_INTEREST_AUTO_EXPOSURE,
+                },
+            },
+        ];
+        let mut ctrls = v4l2_ext_controls {
+            which: V4L2_CTRL_WHICH_CUR_VAL,
+            count: arr.len() as u32,
+            error_idx: 0,
+            request_fd: 0,
+            reserved: [0],
+            controls: arr.as_mut_ptr(),
+        };
+        self.ioctl(VIDIOC_S_EXT_CTRLS, &mut ctrls)
     }
 }

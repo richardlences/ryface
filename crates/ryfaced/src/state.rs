@@ -265,6 +265,11 @@ impl State {
                 Err(e) => return Err(e.to_string()),
             };
             let o = tracker.observe(engine, &frame, std::iter::empty());
+            if o.light != ryface_core::session::Light::Unlit
+                && let Some(fb) = o.face
+            {
+                cam.set_face_exposure_roi(fb.bbox, frame.width, frame.height);
+            }
             if let (Some(q), true) = (o.quality, o.light != ryface_core::session::Light::Unlit) {
                 eye.push(q.eye_distance);
                 sharp.push(q.sharpness);
@@ -453,6 +458,11 @@ impl State {
                 blank_run = 0;
             }
             let o = tracker.observe_entries(&engine, &frame, &entries);
+            if o.light != ryface_core::session::Light::Unlit
+                && let Some(fb) = o.face
+            {
+                cam.set_face_exposure_roi(fb.bbox, frame.width, frame.height);
+            }
             if let Some(out) = v.push(&o) {
                 break out;
             }
@@ -579,6 +589,11 @@ impl State {
             // Only measure eye openness and 3-D gaze while capturing the frontal samples.
             tracker.always_measure_attention = PLAN.get(step) == Some(&Pose::Center);
             let o = tracker.observe(&engine, &frame, std::iter::empty());
+            if o.light != ryface_core::session::Light::Unlit
+                && let Some(fb) = o.face
+            {
+                cam.set_face_exposure_roi(fb.bbox, frame.width, frame.height);
+            }
             if let (Some(l), true) = (o.liveness, o.quality.is_some()) {
                 live.push(l);
             }
@@ -800,6 +815,11 @@ impl State {
                 }
             };
             let o = tracker.observe_entries(&engine, &frame, &entries);
+            if o.light != ryface_core::session::Light::Unlit
+                && let Some(fb) = o.face
+            {
+                cam.set_face_exposure_roi(fb.bbox, frame.width, frame.height);
+            }
             let (channels, pixels): (u8, &[u8]) = match &frame.rgb {
                 Some(rgb) => (3, rgb),
                 None => (1, &frame.luma),

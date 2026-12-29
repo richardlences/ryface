@@ -55,6 +55,11 @@ pub const V4L2_FRMIVAL_TYPE_DISCRETE: u32 = 1;
 pub const V4L2_FMT_FLAG_COMPRESSED: u32 = 0x0001;
 
 pub const V4L2_CID_PRIVACY: u32 = 0x009a_0910;
+pub const V4L2_CTRL_WHICH_CUR_VAL: u32 = 0;
+pub const V4L2_CTRL_WHICH_DEF_VAL: u32 = 0x0f00_0000;
+pub const V4L2_CID_UVC_REGION_OF_INTEREST_RECT: u32 = 0x0098_1ae1;
+pub const V4L2_CID_UVC_REGION_OF_INTEREST_AUTO: u32 = 0x0098_1ae2;
+pub const V4L2_UVC_REGION_OF_INTEREST_AUTO_EXPOSURE: i32 = 1 << 0;
 
 pub const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
@@ -297,6 +302,44 @@ pub struct v4l2_control {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct v4l2_rect {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub union v4l2_ext_control_value {
+    pub value: i32,
+    pub value64: i64,
+    pub p_rect: *mut v4l2_rect,
+    pub ptr: *mut libc::c_void,
+}
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+pub struct v4l2_ext_control {
+    pub id: u32,
+    pub size: u32,
+    pub reserved2: [u32; 1],
+    pub value: v4l2_ext_control_value,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct v4l2_ext_controls {
+    pub which: u32,
+    pub count: u32,
+    pub error_idx: u32,
+    pub request_fd: i32,
+    pub reserved: [u32; 1],
+    pub controls: *mut v4l2_ext_control,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct uvc_xu_control_query {
     pub unit: u8,
@@ -321,6 +364,8 @@ pub const VIDIOC_STREAMOFF: u64 = iow::<libc::c_int>(b'V', 19);
 pub const VIDIOC_G_PARM: u64 = iowr::<v4l2_streamparm>(b'V', 21);
 pub const VIDIOC_S_PARM: u64 = iowr::<v4l2_streamparm>(b'V', 22);
 pub const VIDIOC_G_CTRL: u64 = iowr::<v4l2_control>(b'V', 27);
+pub const VIDIOC_G_EXT_CTRLS: u64 = iowr::<v4l2_ext_controls>(b'V', 71);
+pub const VIDIOC_S_EXT_CTRLS: u64 = iowr::<v4l2_ext_controls>(b'V', 72);
 pub const VIDIOC_ENUM_FRAMESIZES: u64 = iowr::<v4l2_frmsizeenum>(b'V', 74);
 pub const VIDIOC_ENUM_FRAMEINTERVALS: u64 = iowr::<v4l2_frmivalenum>(b'V', 75);
 pub const UVCIOC_CTRL_QUERY: u64 = iowr::<uvc_xu_control_query>(b'u', 0x21);
@@ -419,6 +464,9 @@ const _: () = {
     assert!(size_of::<v4l2_buffer>() == 88);
     assert!(size_of::<v4l2_streamparm>() == 204);
     assert!(size_of::<v4l2_control>() == 8);
+    assert!(size_of::<v4l2_rect>() == 16);
+    assert!(size_of::<v4l2_ext_control>() == 20);
+    assert!(size_of::<v4l2_ext_controls>() == 32);
     assert!(size_of::<uvc_xu_control_query>() == 16);
     assert!(size_of::<v4l2_plane_pix_format>() == 20);
     assert!(size_of::<v4l2_pix_format_mplane>() == 192);
@@ -438,6 +486,8 @@ const _: () = {
     assert!(VIDIOC_DQBUF == 0xc058_5611);
     assert!(VIDIOC_STREAMON == 0x4004_5612);
     assert!(VIDIOC_G_CTRL == 0xc008_561b);
+    assert!(VIDIOC_G_EXT_CTRLS == 0xc020_5647);
+    assert!(VIDIOC_S_EXT_CTRLS == 0xc020_5648);
     assert!(UVCIOC_CTRL_QUERY == 0xc010_7521);
 };
 
