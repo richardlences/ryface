@@ -14,21 +14,24 @@ pub struct Model {
     pub source: &'static str,
 }
 
+static YUNET_BYTES: &[u8] = include_bytes!("../../../models/face_detection_yunet_2023mar.onnx");
+static SFACE_BYTES: &[u8] = include_bytes!("../../../models/face_recognition_sface_2021dec.onnx");
+
 /// YuNet face detector (OpenCV Zoo, 2023mar): boxes, five landmarks, scores.
-pub const YUNET: Model = Model {
+pub static YUNET: Model = Model {
     id: "yunet-2023mar",
-    bytes: include_bytes!("../../../models/face_detection_yunet_2023mar.onnx"),
+    bytes: YUNET_BYTES,
     license: "MIT",
     source: "https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet",
 };
 
 /// SFace face recognizer (OpenCV Zoo, 2021dec): 128-d embeddings from 112×112 aligned crops.
-pub const SFACE: Model = Model {
+pub static SFACE: Model = Model {
     id: "sface-2021dec",
-    bytes: include_bytes!("../../../models/face_recognition_sface_2021dec.onnx"),
+    bytes: SFACE_BYTES,
     license: "Apache-2.0",
     source: "https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface",
 };
 
 /// All embedded models.
-pub const ALL: &[Model] = &[YUNET, SFACE];
+pub static ALL: &[&Model] = &[&YUNET, &SFACE];
