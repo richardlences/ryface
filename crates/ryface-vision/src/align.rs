@@ -58,18 +58,48 @@ pub fn estimate_similarity(src: &[[f32; 2]; 5], dst: &[[f32; 2]; 5]) -> Similari
 /// Warps `img` with the forward transform `m` into an `out_w`×`out_h` RGB image
 /// (bilinear, black border).
 pub fn warp(img: &Image, m: &Similarity, out_w: u32, out_h: u32) -> Image {
-    let (a, b, tx) = (m[0][0], m[1][0], m[0][2]);
-    let ty = m[1][2];
+    let (a, b, tx, ty) = (m[0][0], m[1][0], m[0][2], m[1][2]);
     let det = a * a + b * b;
-    let mut data = Vec::with_capacity((out_w * out_h * 3) as usize);
-    for y in 0..out_h {
-        for x in 0..out_w {
-            // inverse of [a -b; b a] is [a b; -b a]/det
-            let (u, v) = (x as f32 - tx, y as f32 - ty);
-            let sx = (a * u + b * v) / det;
-            let sy = (-b * u + a * v) / det;
-            let p = img.sample(sx, sy);
-            data.extend(p.iter().map(|c| c.round().clamp(0.0, 255.0) as u8));
+    let total = (out_w * out_h * 3) as usize;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return Image {
+            width: out_w,
+            height: out_h,
+            channels: 3,
+            data: vec![0; total],
+        };
+    }
+    // inverse of [a -b; b a] is [a b; -b a]/det
+    let inv_a = a / det;
+    let inv_b = b / det;
+    let mut data = Vec::with_capacity(total);
+    if img.channels == 1 {
+        for y in 0..out_h {
+            let v = y as f32 - ty;
+            let base_x = inv_b * v - inv_a * tx;
+            let base_y = inv_a * v + inv_b * tx;
+            for x in 0..out_w {
+                let xf = x as f32;
+                let sx = base_x + inv_a * xf;
+                let sy = base_y - inv_b * xf;
+                let q = img.sample_luma(sx, sy).round().clamp(0.0, 255.0) as u8;
+                data.extend_from_slice(&[q, q, q]);
+            }
+        }
+    } else {
+        for y in 0..out_h {
+            let v = y as f32 - ty;
+            let base_x = inv_b * v - inv_a * tx;
+            let base_y = inv_a * v + inv_b * tx;
+            for x in 0..out_w {
+                let xf = x as f32;
+                let sx = base_x + inv_a * xf;
+                let sy = base_y - inv_b * xf;
+                let p = img.sample(sx, sy);
+                data.push(p[0].round().clamp(0.0, 255.0) as u8);
+                data.push(p[1].round().clamp(0.0, 255.0) as u8);
+                data.push(p[2].round().clamp(0.0, 255.0) as u8);
+            }
         }
     }
     Image {
@@ -80,10 +110,41 @@ pub fn warp(img: &Image, m: &Similarity, out_w: u32, out_h: u32) -> Image {
     }
 }
 
+/// Warps `img` with `m` directly into an `out_w`×`out_h` single-channel `f32` luma buffer.
+pub fn warp_luma(img: &Image, m: &Similarity, out_w: u32, out_h: u32) -> Vec<f32> {
+    let (a, b, tx, ty) = (m[0][0], m[1][0], m[0][2], m[1][2]);
+    let det = a * a + b * b;
+    let total = (out_w * out_h) as usize;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return vec![0.0; total];
+    }
+    let inv_a = a / det;
+    let inv_b = b / det;
+    let mut data = Vec::with_capacity(total);
+    for y in 0..out_h {
+        let v = y as f32 - ty;
+        let base_x = inv_b * v - inv_a * tx;
+        let base_y = inv_a * v + inv_b * tx;
+        for x in 0..out_w {
+            let xf = x as f32;
+            let sx = base_x + inv_a * xf;
+            let sy = base_y - inv_b * xf;
+            data.push(img.sample_luma(sx, sy));
+        }
+    }
+    data
+}
+
 /// Aligned 112×112 RGB crop of a face given its five landmarks.
 pub fn align_face(img: &Image, landmarks: &[[f32; 2]; 5]) -> Image {
     let m = estimate_similarity(landmarks, &TEMPLATE);
     warp(img, &m, ALIGNED_SIZE, ALIGNED_SIZE)
+}
+
+/// Aligned 112×112 single-channel `f32` luma crop of a face given its five landmarks.
+pub fn align_luma(img: &Image, landmarks: &[[f32; 2]; 5]) -> Vec<f32> {
+    let m = estimate_similarity(landmarks, &TEMPLATE);
+    warp_luma(img, &m, ALIGNED_SIZE, ALIGNED_SIZE)
 }
 
 #[cfg(test)]
@@ -115,5 +176,15 @@ mod tests {
         let img = Image::grey(4, 4, (0..16).map(|v| v * 10).collect()).expect("img");
         let out = warp(&img, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 4, 4);
         assert_eq!(out.data[3 * 5], 50);
+        let luma = warp_luma(&img, &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], 4, 4);
+        assert_eq!(luma[5], 50.0);
+    }
+
+    #[test]
+    fn singular_warp_is_black() {
+        let img = Image::grey(4, 4, vec![200; 16]).expect("img");
+        let zero = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        assert!(warp(&img, &zero, 4, 4).data.iter().all(|&v| v == 0));
+        assert!(warp_luma(&img, &zero, 4, 4).iter().all(|&v| v == 0.0));
     }
 }

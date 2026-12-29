@@ -57,9 +57,55 @@ impl Image {
         }
     }
 
+    /// Single-channel luma at `(x, y)` (mean of RGB on colour images); out-of-bounds is 0.
+    #[inline]
+    pub fn luma_at(&self, x: i64, y: i64) -> f32 {
+        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
+            return 0.0;
+        }
+        let idx = y as usize * self.width as usize + x as usize;
+        if self.channels == 1 {
+            self.data[idx] as f32
+        } else {
+            let i = idx * 3;
+            (self.data[i] as f32 + self.data[i + 1] as f32 + self.data[i + 2] as f32) * (1.0 / 3.0)
+        }
+    }
+
+    /// Bilinear luma sample at a sub-pixel position (out-of-bounds reads are black).
+    #[inline]
+    pub fn sample_luma(&self, x: f32, y: f32) -> f32 {
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (xi, yi) = (x0 as i64, y0 as i64);
+        let (w, h) = (self.width as i64, self.height as i64);
+        if self.channels == 1 && xi >= 0 && yi >= 0 && xi + 1 < w && yi + 1 < h {
+            let wu = self.width as usize;
+            let base = yi as usize * wu + xi as usize;
+            let p00 = self.data[base] as f32;
+            let p10 = self.data[base + 1] as f32;
+            let p01 = self.data[base + wu] as f32;
+            let p11 = self.data[base + wu + 1] as f32;
+            let top = p00 + (p10 - p00) * fx;
+            let bot = p01 + (p11 - p01) * fx;
+            return top + (bot - top) * fy;
+        }
+        let p00 = self.luma_at(xi, yi);
+        let p10 = self.luma_at(xi + 1, yi);
+        let p01 = self.luma_at(xi, yi + 1);
+        let p11 = self.luma_at(xi + 1, yi + 1);
+        let top = p00 + (p10 - p00) * fx;
+        let bot = p01 + (p11 - p01) * fx;
+        top + (bot - top) * fy
+    }
+
     /// Bilinear sample at a sub-pixel position (out-of-bounds reads are black).
     #[inline]
     pub fn sample(&self, x: f32, y: f32) -> [f32; 3] {
+        if self.channels == 1 {
+            let v = self.sample_luma(x, y);
+            return [v, v, v];
+        }
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
         let (xi, yi) = (x0 as i64, y0 as i64);
@@ -127,19 +173,30 @@ impl Image {
 
     /// Mean luma inside a rectangle (clipped to the image).
     pub fn mean_in(&self, x: f32, y: f32, w: f32, h: f32) -> f32 {
-        let x0 = x.max(0.0) as u32;
-        let y0 = y.max(0.0) as u32;
-        let x1 = ((x + w).max(0.0) as u32).min(self.width);
-        let y1 = ((y + h).max(0.0) as u32).min(self.height);
-        let (mut sum, mut n) = (0f64, 0u64);
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                let p = self.rgb_at(xx as i64, yy as i64);
-                sum += ((p[0] + p[1] + p[2]) / 3.0) as f64;
-                n += 1;
-            }
+        let x0 = (x.max(0.0) as u32).min(self.width) as usize;
+        let y0 = (y.max(0.0) as u32).min(self.height) as usize;
+        let x1 = ((x + w).max(0.0) as u32).min(self.width) as usize;
+        let y1 = ((y + h).max(0.0) as u32).min(self.height) as usize;
+        if x1 <= x0 || y1 <= y0 {
+            return 0.0;
         }
-        if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
+        let n = (x1 - x0) as u64 * (y1 - y0) as u64;
+        let width = self.width as usize;
+        if self.channels == 1 {
+            let mut sum = 0u64;
+            for yy in y0..y1 {
+                let row = &self.data[yy * width + x0..yy * width + x1];
+                sum += row.iter().map(|&v| v as u64).sum::<u64>();
+            }
+            (sum as f64 / n as f64) as f32
+        } else {
+            let mut sum = 0u64;
+            for yy in y0..y1 {
+                let row = &self.data[(yy * width + x0) * 3..(yy * width + x1) * 3];
+                sum += row.iter().map(|&v| v as u64).sum::<u64>();
+            }
+            (sum as f64 / (n * 3) as f64) as f32
+        }
     }
 }
 

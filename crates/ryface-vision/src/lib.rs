@@ -8,7 +8,7 @@ pub mod iris;
 pub mod sface;
 pub mod yunet;
 
-pub use align::{ALIGNED_SIZE, align_face};
+pub use align::{ALIGNED_SIZE, align_face, align_luma};
 pub use gaze::{GazeEstimator, GazeReading};
 pub use image::Image;
 pub use iris::{EyesReading, IrisDetector};

@@ -37,17 +37,26 @@ impl Embedder {
         if aligned.width as usize != s || aligned.height as usize != s {
             return Err(Error::Image(format!("aligned crop must be {s}x{s}")));
         }
+        let plane = s * s;
         // RGB planes, 0..255 (blobFromImage with swapRB on a BGR crop).
-        let mut input = vec![0f32; 3 * s * s];
-        for y in 0..s {
-            for x in 0..s {
-                let p = aligned.rgb_at(x as i64, y as i64);
-                for c in 0..3 {
-                    input[c * s * s + y * s + x] = p[c];
+        let mut tensor = Tensor::zero::<f32>(&[1, 3, s, s]).map_err(model_err(MODEL))?;
+        {
+            let mut view = tensor.try_as_plain_ram_mut().map_err(model_err(MODEL))?;
+            let input = view.as_slice_mut::<f32>().map_err(model_err(MODEL))?;
+            if aligned.channels == 1 {
+                for (d, &v) in input[..plane].iter_mut().zip(&aligned.data) {
+                    *d = v as f32;
+                }
+                input.copy_within(0..plane, plane);
+                input.copy_within(0..plane, 2 * plane);
+            } else {
+                for (o, p) in aligned.data.chunks_exact(3).enumerate() {
+                    input[o] = p[0] as f32;
+                    input[plane + o] = p[1] as f32;
+                    input[2 * plane + o] = p[2] as f32;
                 }
             }
         }
-        let tensor = Tensor::from_shape(&[1, 3, s, s], &input).map_err(model_err(MODEL))?;
         let out = self
             .plan
             .run(tvec!(tensor.into()))
@@ -60,7 +69,14 @@ impl Embedder {
                 message: format!("embedding has {} values", v.len()),
             });
         }
-        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
-        Ok(v.iter().map(|x| x / norm).collect())
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if !norm.is_finite() {
+            return Err(Error::Model {
+                model: MODEL,
+                message: "non-finite embedding output".into(),
+            });
+        }
+        let inv = 1.0 / norm.max(1e-12);
+        Ok(v.iter().map(|x| x * inv).collect())
     }
 }
