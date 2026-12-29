@@ -1,0 +1,173 @@
+name: arch-release
+
+# Builds a prebuilt Arch Linux package (`ryface-daily`) from the `daily` branch
+# and publishes it along with a pacman repository database (`ryface-daily.db`)
+# to the rolling `daily` GitHub Release so `pacman -Syu` / `omarchy update`
+# updates it automatically with zero local compilation.
+on:
+  push:
+    branches: [daily]
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: arch-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arch-package:
+    name: Build & publish Arch repo
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel git namcap rust lld github-cli
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Cache Cargo registry, unpacked sources & compiled target
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/cargo/registry/index
+            .cache/cargo/registry/cache
+            .cache/cargo/registry/src
+            .cache/cargo/git/db
+            .cache/target
+          key: arch-daily-v4-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            arch-daily-v4-
+
+      - name: Build Arch package as unprivileged user
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          # Use lld for faster release linking (makepkg sources /etc/makepkg.conf.d/rust.conf).
+          echo 'RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld"' >> /etc/makepkg.conf.d/rust.conf
+          mkdir -p "$GITHUB_WORKSPACE/.cache/cargo" "$GITHUB_WORKSPACE/.cache/target"
+          chmod -R a+rX "$GITHUB_WORKSPACE"
+          chown -R builder: "$GITHUB_WORKSPACE/.cache"
+          cp -r packaging/arch-git /home/builder/pkg
+          # Distinct pkgname avoids AUR helper collisions with upstream `ryface` / `ryface-git`.
+          sed -i 's|^pkgname=.*|pkgname=ryface-daily|' /home/builder/pkg/PKGBUILD
+          sed -i 's|^conflicts=.*|conflicts=(ryface ryface-git)|' /home/builder/pkg/PKGBUILD
+          sed -i "s|^source=.*|source=(\"ryface::git+file://${GITHUB_WORKSPACE}#commit=${GITHUB_SHA}\")|" /home/builder/pkg/PKGBUILD
+          sed -i "s|export CARGO_TARGET_DIR=target|export CARGO_TARGET_DIR=\"\${CARGO_TARGET_DIR:-target}\"|" /home/builder/pkg/PKGBUILD
+          # makepkg sets SOURCE_DATE_EPOCH=$(date +%s), which triggers cc's
+          # `cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH` in tract-linalg and invalidates
+          # the entire tract + ryface dependency chain on every run.
+          sed -i 's|^  cargo build |  env -u SOURCE_DATE_EPOCH cargo build |' /home/builder/pkg/PKGBUILD
+          # Restore git commit mtimes so unchanged workspace crates and 47 MB models stay cached.
+          sed -i '/^  cargo fetch /i \  git ls-files -z | while IFS= read -r -d "" f; do touch -d "@$(git log -1 --format=%ct -- "$f")" "$f"; done' /home/builder/pkg/PKGBUILD
+          # Cargo.toml already sets `strip = true`; disabling makepkg's `debug` avoids
+          # generating huge DWARF debuginfo on every crate and skips the empty -debug package.
+          printf '\noptions=(!debug)\n' >> /home/builder/pkg/PKGBUILD
+          cat >> /home/builder/pkg/ryface.install <<'INST'
+
+          post_upgrade() {
+            systemctl try-restart ryfaced.service >/dev/null 2>&1 || true
+          }
+          INST
+          chown -R builder: /home/builder/pkg
+          sudo -u builder git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sudo -u builder git config --global protocol.file.allow always
+          cd /home/builder/pkg
+          sudo -u builder env \
+            CARGO_HOME="$GITHUB_WORKSPACE/.cache/cargo" \
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/.cache/target" \
+            CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+            makepkg -s --noconfirm
+
+      - name: Verify package install & build pacman repo DB
+        run: |
+          pacman -U --noconfirm /home/builder/pkg/ryface-daily-*.pkg.tar.zst
+          ryface --version
+          /usr/lib/ryface/ryfaced --version
+          test -f /usr/lib/security/pam_ryface.so
+          if grep -rq pam_ryface.so /etc/pam.d; then echo "package edited PAM"; exit 1; fi
+          namcap /home/builder/pkg/ryface-daily-*.pkg.tar.zst || true
+          cd /home/builder/pkg
+          repo-add ryface-daily.db.tar.gz ryface-daily-*.pkg.tar.zst
+          # GitHub Releases does not store symlinks; publish real files for `.db` and `.files`.
+          cp -L ryface-daily.db ryface-daily.db.real && mv ryface-daily.db.real ryface-daily.db
+          cp -L ryface-daily.files ryface-daily.files.real && mv ryface-daily.files.real ryface-daily.files
+
+      - name: Publish rolling `daily` GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pkg=$(ls /home/builder/pkg/ryface-daily-*.pkg.tar.zst | head -1)
+          pkg_base=$(basename "$pkg")
+          cd /home/builder/pkg
+          sha256sum "$pkg_base" ryface-daily.db ryface-daily.files > SHA256SUMS
+          short_sha="${GITHUB_SHA:0:7}"
+          cat > release-notes.md <<EOF
+          Prebuilt Arch Linux pacman repository built from \`daily\` (\`${short_sha}\`).
+
+          ### Automatic updates via \`pacman -Syu\` / \`omarchy update\`
+          Add to the bottom of \`/etc/pacman.conf\`:
+          \`\`\`ini
+          [ryface-daily]
+          SigLevel = Never
+          Server = https://github.com/${GITHUB_REPOSITORY}/releases/download/daily
+          \`\`\`
+
+          Then install (replaces AUR \`ryface\` cleanly):
+          \`\`\`bash
+          sudo pacman -Syu ryface-daily
+          \`\`\`
+
+          *(If replacing AUR \`ryface\`, its uninstall hook disables PAM lines once—re-enable with \`sudo ryface pam enable sudo polkit-1\`. Future \`ryface-daily\` upgrades keep PAM untouched.)*
+          EOF
+          cd "$GITHUB_WORKSPACE"
+          publish() {
+            if gh release view daily >/dev/null 2>&1; then
+              git tag -f daily "$GITHUB_SHA"
+              git push -f origin refs/tags/daily
+              for asset in $(gh release view daily --json assets -q '.assets[].name'); do
+                case "$asset" in
+                  "$pkg_base"|ryface-daily.db|ryface-daily.files|SHA256SUMS) ;;
+                  *) gh release delete-asset daily "$asset" --yes || true ;;
+                esac
+              done
+              gh release upload daily \
+                "/home/builder/pkg/$pkg_base" \
+                /home/builder/pkg/ryface-daily.db \
+                /home/builder/pkg/ryface-daily.files \
+                /home/builder/pkg/SHA256SUMS \
+                --clobber
+              gh release edit daily \
+                --title "ryface daily (${short_sha})" \
+                --notes-file /home/builder/pkg/release-notes.md
+            else
+              gh release create daily \
+                "/home/builder/pkg/$pkg_base" \
+                /home/builder/pkg/ryface-daily.db \
+                /home/builder/pkg/ryface-daily.files \
+                /home/builder/pkg/SHA256SUMS \
+                --target "$GITHUB_SHA" \
+                --title "ryface daily (${short_sha})" \
+                --notes-file /home/builder/pkg/release-notes.md \
+                --prerelease
+            fi
+          }
+          for attempt in 1 2 3; do
+            if publish; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "Release publish failed (attempt $attempt), retrying in 10s..."
+            sleep 10
+          done
