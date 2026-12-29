@@ -36,12 +36,14 @@ impl Frame {
                 let mut f = self;
                 f.luma.reverse();
                 if let Some(rgb) = &mut f.rgb {
-                    let px: Vec<[u8; 3]> = rgb
-                        .chunks_exact(3)
-                        .rev()
-                        .map(|c| [c[0], c[1], c[2]])
-                        .collect();
-                    *rgb = px.concat();
+                    let pixels = rgb.len() / 3;
+                    for i in 0..pixels / 2 {
+                        let a = i * 3;
+                        let b = (pixels - 1 - i) * 3;
+                        for c in 0..3 {
+                            rgb.swap(a + c, b + c);
+                        }
+                    }
                 }
                 f
             }
@@ -97,6 +99,9 @@ pub fn decode(
     timestamp: Duration,
 ) -> Result<Frame, DecodeError> {
     let (w, h) = (fmt.width as usize, fmt.height as usize);
+    if w == 0 || h == 0 {
+        return Err(DecodeError(format!("empty frame {w}x{h}")));
+    }
     let stride = if fmt.bytes_per_line > 0 {
         fmt.bytes_per_line as usize
     } else {
@@ -109,10 +114,15 @@ pub fn decode(
             if data.len() < stride * (h - 1) + w {
                 return Err(short(stride * h));
             }
-            let mut luma = Vec::with_capacity(w * h);
-            for y in 0..h {
-                luma.extend_from_slice(&data[y * stride..y * stride + w]);
-            }
+            let luma = if stride == w {
+                data[..w * h].to_vec()
+            } else {
+                let mut luma = Vec::with_capacity(w * h);
+                for y in 0..h {
+                    luma.extend_from_slice(&data[y * stride..y * stride + w]);
+                }
+                luma
+            };
             (luma, None)
         }
         PixelFormat::Y10 | PixelFormat::Y12 | PixelFormat::Y16 => {
@@ -304,6 +314,7 @@ mod tests {
     #[test]
     fn short_buffer_is_an_error() {
         assert!(decode(&fmt(PixelFormat::Grey, 4, 4, 4), &[0; 3], 0, Duration::ZERO).is_err());
+        assert!(decode(&fmt(PixelFormat::Grey, 0, 0, 0), &[], 0, Duration::ZERO).is_err());
     }
 
     #[test]
@@ -312,7 +323,9 @@ mod tests {
             width: 3,
             height: 2,
             luma: vec![1, 2, 3, 4, 5, 6],
-            rgb: None,
+            rgb: Some(vec![
+                1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
+            ]),
             sequence: 0,
             timestamp: Duration::ZERO,
         };
@@ -321,7 +334,16 @@ mod tests {
         assert_eq!(cw.luma, vec![4, 1, 5, 2, 6, 3]);
         let ccw = f.clone().rotated(3);
         assert_eq!(ccw.luma, vec![3, 6, 2, 5, 1, 4]);
-        assert_eq!(f.clone().rotated(2).luma, vec![6, 5, 4, 3, 2, 1]);
+        let r180 = f.clone().rotated(2);
+        assert_eq!(r180.luma, vec![6, 5, 4, 3, 2, 1]);
+        assert_eq!(
+            r180.rgb.as_deref(),
+            Some(
+                &[
+                    16, 17, 18, 13, 14, 15, 10, 11, 12, 7, 8, 9, 4, 5, 6, 1, 2, 3
+                ][..]
+            )
+        );
         assert_eq!(f.clone().rotated(4), f);
     }
 }

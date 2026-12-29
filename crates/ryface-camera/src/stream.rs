@@ -141,8 +141,13 @@ impl Stream {
             }
             Err(e) => return Err(e),
         }
+        let Some(m) = self.buffers.get(buf.index as usize) else {
+            return Err(Error::Unsupported {
+                path: self.device.path().to_path_buf(),
+                what: format!("driver returned out-of-range buffer index {}", buf.index),
+            });
+        };
         let decoded = {
-            let m = &self.buffers[buf.index as usize];
             let (start, used) = if self.device.is_mplane() {
                 let p = &*self.plane;
                 let off = (p.data_offset as usize).min(m.len);
@@ -152,10 +157,8 @@ impl Stream {
             };
             // SAFETY: the driver filled `used` bytes of this mapping and handed it to us.
             let data = unsafe { std::slice::from_raw_parts((m.ptr as *const u8).add(start), used) };
-            let ts = Duration::new(
-                buf.timestamp.tv_sec.max(0) as u64,
-                (buf.timestamp.tv_usec.max(0) as u32) * 1000,
-            );
+            let ts = Duration::from_secs(buf.timestamp.tv_sec.max(0) as u64)
+                + Duration::from_micros(buf.timestamp.tv_usec.max(0) as u64);
             frame::decode(&self.format, data, buf.sequence, ts)
         };
         let mut buf = self.buffer(buf.index);
