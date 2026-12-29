@@ -161,7 +161,37 @@ enrolling again takes about 20 seconds.
 
 ## Install
 
-**Arch Linux**, from the AUR: [`ryface`](https://aur.archlinux.org/packages/ryface) (release)
+**Arch Linux / Omarchy (this fork, prebuilt pacman repo — auto-updates):**
+
+Add to the bottom of `/etc/pacman.conf`:
+
+```ini
+[ryface-daily]
+SigLevel = Never
+Server = https://github.com/richardlences/ryface/releases/download/daily
+```
+
+Then install (replaces AUR `ryface` / `ryface-git` cleanly):
+
+```sh
+sudo pacman -Syu ryface-daily
+sudo ryface config set auth.attention gaze
+```
+
+If you were previously using AUR `ryface` or `ryface-git`, its uninstall hook removes
+your PAM lines once—re-enable them and verify with:
+
+```sh
+sudo ryface pam enable sudo polkit-1   # or whichever services you use
+ryface doctor
+```
+
+From then on, `sudo pacman -Syu` (or `omarchy update`) automatically pulls the latest
+prebuilt `ryface-daily` package and restarts `ryfaced` without touching PAM or enrolled
+face models. To switch back or uninstall: `sudo pacman -R ryface-daily` (removes PAM
+lines cleanly) and remove the `[ryface-daily]` section from `/etc/pacman.conf`.
+
+**Arch Linux (upstream)**, from the AUR: [`ryface`](https://aur.archlinux.org/packages/ryface) (release)
 or [`ryface-git`](https://aur.archlinux.org/packages/ryface-git) (development version):
 
 ```sh
