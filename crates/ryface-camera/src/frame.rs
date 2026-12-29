@@ -28,6 +28,25 @@ impl Frame {
         sum as f32 / self.luma.len() as f32
     }
 
+    /// True when the frame is completely pitch-black and uniform (e.g. a covered lens or
+    /// mechanical privacy slider without a V4L2 switch). A dark room with an active IR
+    /// emitter produces sensor noise and bright reflections on lit frames, so this does
+    /// not trip on normal low-light frames.
+    pub fn is_blank(&self) -> bool {
+        if self.luma.is_empty() {
+            return true;
+        }
+        let (mut min, mut max) = (u8::MAX, 0u8);
+        for &v in &self.luma {
+            min = min.min(v);
+            max = max.max(v);
+            if max > 8 {
+                return false;
+            }
+        }
+        max - min <= 2
+    }
+
     /// Rotates by a multiple of 90° clockwise.
     pub fn rotated(self, quarter_turns: u8) -> Frame {
         match quarter_turns % 4 {
@@ -345,5 +364,21 @@ mod tests {
             )
         );
         assert_eq!(f.clone().rotated(4), f);
+    }
+
+    #[test]
+    fn blank_frame_detection() {
+        let mk = |luma: Vec<u8>| Frame {
+            width: 4,
+            height: 1,
+            luma,
+            rgb: None,
+            sequence: 0,
+            timestamp: Duration::ZERO,
+        };
+        assert!(mk(vec![0, 0, 0, 0]).is_blank());
+        assert!(mk(vec![2, 3, 2, 4]).is_blank());
+        assert!(!mk(vec![0, 0, 0, 12]).is_blank());
+        assert!(!mk(vec![1, 5, 2, 6]).is_blank());
     }
 }

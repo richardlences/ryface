@@ -430,6 +430,8 @@ impl State {
         tracker.attention_thresholds = self.attention_thresholds(is_ir);
         tracker.attention_min_score = Some(params.threshold);
         let mut v = Verifier::new(params);
+        let mut blank_run = 0u32;
+        const BLANK_ABORT_FRAMES: u32 = 10;
         let outcome = loop {
             if v.timed_out() {
                 break v.finish();
@@ -439,6 +441,17 @@ impl State {
                 Err(ryface_camera::Error::Timeout(_)) => continue,
                 Err(e) => return VerifyReply::unavailable(Unavailable::NoCamera, e.to_string()),
             };
+            if frame.is_blank() {
+                blank_run += 1;
+                if blank_run >= BLANK_ABORT_FRAMES {
+                    return VerifyReply::unavailable(
+                        Unavailable::NoCamera,
+                        "camera appears covered",
+                    );
+                }
+            } else {
+                blank_run = 0;
+            }
             let o = tracker.observe_entries(&engine, &frame, &entries);
             if let Some(out) = v.push(&o) {
                 break out;

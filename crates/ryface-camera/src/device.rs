@@ -316,4 +316,15 @@ impl Device {
         let t = unsafe { p.parm.capture.timeperframe };
         (t.numerator > 0).then_some(t.denominator as f32 / t.numerator as f32)
     }
+
+    /// Reads the hardware privacy shutter control (`V4L2_CID_PRIVACY`), if exposed by the
+    /// camera. `Some(true)` means the physical shutter / kill switch is closed.
+    pub fn privacy_shutter_closed(&self) -> Option<bool> {
+        let mut ctrl = v4l2_control {
+            id: V4L2_CID_PRIVACY,
+            value: 0,
+        };
+        self.ioctl(VIDIOC_G_CTRL, &mut ctrl).ok()?;
+        Some(ctrl.value != 0)
+    }
 }

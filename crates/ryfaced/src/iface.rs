@@ -299,11 +299,16 @@ impl Face1 {
         let selected_is_ir = selected
             .as_ref()
             .is_none_or(|c| c.kind == ryface_camera::NodeKind::Ir);
+        let privacy_shutter = selected.as_ref().and_then(|c| {
+            ryface_camera::Device::open(&c.path)
+                .ok()
+                .and_then(|d| d.privacy_shutter_closed())
+        });
         Ok(json(&serde_json::json!({
             "v": 1,
             "version": env!("CARGO_PKG_VERSION"),
             "models": ryface_models::ALL.iter().map(|m| serde_json::json!({"id": m.id, "license": m.license})).collect::<Vec<_>>(),
-            "camera": selected.map(|c| serde_json::json!({"path": c.path, "stable_name": c.stable_name(), "card": c.card, "kind": c.kind})),
+            "camera": selected.map(|c| serde_json::json!({"path": c.path, "stable_name": c.stable_name(), "card": c.card, "kind": c.kind, "privacy_shutter": privacy_shutter})),
             "threshold": self.st.threshold(),
             "quality": self.st.cfg().quality,
             "calibration": self.st.cfg().calibration.clone(),

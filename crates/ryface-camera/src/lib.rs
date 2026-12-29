@@ -36,6 +36,8 @@ pub enum Error {
     Timeout(PathBuf),
     #[error("{0}: camera disconnected")]
     Disconnected(PathBuf),
+    #[error("{0}: camera privacy shutter is closed")]
+    PrivacyShutter(PathBuf),
     #[error("no camera found for selector {0}")]
     NotFound(String),
 }
@@ -117,6 +119,9 @@ impl Camera {
                 .prepare()?;
         }
         let dev = Device::open(&info.path)?;
+        if dev.privacy_shutter_closed() == Some(true) {
+            return Err(Error::PrivacyShutter(info.path));
+        }
         let active = dev.set_format(pf, w, h)?;
         dev.set_fps(opts.fps);
         if !opts.emitter.is_empty() {

@@ -114,7 +114,15 @@ pub fn checks() -> Vec<Check> {
                 ));
             } else if cam["kind"] == "ir" {
                 let path = cam["path"].as_str().unwrap_or("?");
-                v.push(check("camera", Level::Ok, format!("IR camera {path}")));
+                if cam["privacy_shutter"].as_bool() == Some(true) {
+                    v.push(check(
+                        "camera",
+                        Level::Warn,
+                        format!("IR camera {path} (privacy shutter is closed)"),
+                    ));
+                } else {
+                    v.push(check("camera", Level::Ok, format!("IR camera {path}")));
+                }
                 if let Some(c) = &cfg {
                     v.push(emitter_check(&c.camera, std::path::Path::new(path)));
                 }
