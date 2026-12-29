@@ -4,8 +4,9 @@
 //! 1. defaults compiled into the binary (`data/config.toml`), so ryface runs with an
 //!    empty `/etc` and even without its vendor file;
 //! 2. `<datadir>/config.toml` (`/usr/share/ryface` by default);
-//! 3. `/etc/ryface/config.toml`;
-//! 4. `/etc/ryface/config.d/*.toml` in lexical order.
+//! 3. `<statedir>/calibration.toml` (written by `ryface enroll --calibrate`);
+//! 4. `/etc/ryface/config.toml`;
+//! 5. `/etc/ryface/config.d/*.toml` in lexical order.
 
 use crate::attention::AttentionMode;
 use serde::{Deserialize, Serialize};
@@ -271,7 +272,7 @@ impl Default for Sources {
 impl Sources {
     /// Existing files in the order they are applied.
     pub fn files(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = [&self.vendor, &self.admin]
+        let mut v: Vec<PathBuf> = [&self.vendor, &self.calibration, &self.admin]
             .into_iter()
             .filter(|p| p.is_file())
             .cloned()
@@ -494,6 +495,33 @@ mod tests {
         .expect("valid");
         assert_eq!(c.quality.min_eye_distance, 16.0);
         assert_eq!(c.quality.min_sharpness, 4.0);
+    }
+
+    #[test]
+    fn sources_files_includes_calibration_between_vendor_and_admin() {
+        let dir = std::env::temp_dir().join(format!("ryface-cfg-{}", std::process::id()));
+        let dropin = dir.join("config.d");
+        std::fs::create_dir_all(&dropin).expect("mkdir");
+        let vendor = dir.join("vendor.toml");
+        let calibration = dir.join("calibration.toml");
+        let admin = dir.join("config.toml");
+        let extra = dropin.join("10-extra.toml");
+        std::fs::write(&vendor, "[quality]\nmin_eye_distance = 25.0\n").expect("write");
+        std::fs::write(&calibration, "[quality]\nmin_eye_distance = 18.0\n").expect("write");
+        std::fs::write(&admin, "[quality]\nmin_sharpness = 5.0\n").expect("write");
+        std::fs::write(&extra, "[auth]\ntimeout_ms = 5000\n").expect("write");
+        let sources = Sources {
+            vendor: vendor.clone(),
+            calibration: calibration.clone(),
+            admin: admin.clone(),
+            dropin_dir: dropin,
+        };
+        assert_eq!(sources.files(), vec![vendor, calibration, admin, extra]);
+        let loaded = Config::load(&sources).expect("load");
+        assert_eq!(loaded.quality.min_eye_distance, 18.0);
+        assert_eq!(loaded.quality.min_sharpness, 5.0);
+        assert_eq!(loaded.auth.timeout_ms, 5000);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
